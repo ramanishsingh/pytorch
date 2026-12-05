@@ -532,12 +532,11 @@ class DataLoader(Generic[_T_co]):
             # implement it (this will still throw if the dataset does not implement
             # a `__len__`).
             #
-            # To provide a further warning, we track if `__len__` was called on the
-            # `DataLoader`, save the returned value in `self._len_called`, and warn
-            # if the iterator ends up yielding more than this number of samples.
+            # Save the length returned by DataLoader.__len__ and warn if more
+            # batches (or samples when batching is disabled) are yielded.
 
             # Cannot statically verify that dataset is Sized
-            length = self._IterableDataset_len_called = len(self.dataset)  # type: ignore[assignment, arg-type]
+            length = len(self.dataset)  # type: ignore[arg-type]
             if (
                 self.batch_size is not None
             ):  # IterableDataset doesn't allow custom sampler or batch_sampler
@@ -547,6 +546,7 @@ class DataLoader(Generic[_T_co]):
                     length = length // self.batch_size
                 else:
                     length = ceil(length / self.batch_size)
+            self._IterableDataset_len_called = length
             return length
         else:
             return len(self._index_sampler)
@@ -728,9 +728,10 @@ class _BaseDataLoaderIter:
                 and self._IterableDataset_len_called is not None
                 and self._num_yielded > self._IterableDataset_len_called
             ):
+                unit = "batches" if self._auto_collation else "samples"
                 warn_msg = (
-                    f"Length of IterableDataset {self._dataset} was reported to be {self._IterableDataset_len_called}"
-                    f"(when accessing len(dataloader)), but {self._num_yielded} samples have been fetched. "
+                    f"The DataLoader for IterableDataset {self._dataset} has fetched more {unit} "
+                    f"({self._num_yielded}) than reported by len(dataloader) ({self._IterableDataset_len_called}). "
                 )
                 if self._num_workers > 0:
                     warn_msg += (
@@ -738,6 +739,8 @@ class _BaseDataLoaderIter:
                         "IterableDataset replica at each worker. Please see "
                         "https://pytorch.org/docs/stable/data.html#torch.utils.data.IterableDataset for examples."
                     )
+                    if self._auto_collation and not self._drop_last:
+                        warn_msg += " This can also happen when multiple workers return incomplete batches."
                 warnings.warn(warn_msg, stacklevel=2)
             return data
 

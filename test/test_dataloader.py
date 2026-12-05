@@ -1252,6 +1252,7 @@ def filter_len(row):
     TEST_WITH_ASAN,
     "DataLoader tests hang in ASAN, see: https://github.com/pytorch/pytorch/issues/66223",
 )
+@instantiate_parametrized_tests
 class TestDataLoader(TestCase):
     # No hw_classification: several tests also pin memory when an accelerator is
     # present, so the class can't be GENERIC until those are split out. Its tests
@@ -1705,6 +1706,48 @@ except RuntimeError as e:
                     fetched, coll_ty(torch.tensor([i, i + 1]) for i in range(0, 20, 2))
                 )
 
+    @parametrize(
+        "batch_size,drop_last,expected,unit",
+        [
+            (None, False, 5, "samples"),
+            (1, False, 5, "batches"),
+            (4, False, 2, "batches"),
+            (4, True, 1, "batches"),
+            (8, True, 0, "batches"),
+        ],
+    )
+    def test_iterabledataset_len_warning(self, batch_size, drop_last, expected, unit):
+        class UnderreportedDataset(CountingIterableDataset):
+            def __len__(self):
+                return 5
+
+        loader = self._get_data_loader(
+            UnderreportedDataset(12), batch_size=batch_size, drop_last=drop_last
+        )
+        # Unlike list(loader), this doesn't call len(loader) implicitly.
+        self.assertNotWarn(lambda: sum(1 for _ in loader))
+        self.assertEqual(len(loader), expected)
+        it = iter(loader)
+        for _ in range(expected):
+            self.assertNotWarn(lambda: next(it))
+        with self.assertWarnsRegex(UserWarning, rf"\b{unit}\b"):
+            next(it)
+
+    def test_iterabledataset_len_warning_with_worker_shards(self):
+        # Each worker produces a partial batch even though all samples would fit in one batch.
+        dataset = WorkerSpecificIterableDataset([1, 3])
+        loader = self._get_data_loader(dataset, batch_size=4, num_workers=2)
+        self.assertEqual(len(loader), 1)
+        it = iter(loader)
+        self.assertNotWarn(lambda: next(it))
+        with self.assertWarnsRegex(
+            UserWarning,
+            r"more batches \(2\).*multiple workers return incomplete batches",
+        ):
+            next(it)
+        with self.assertRaises(StopIteration):
+            next(it)
+
     def test_iterable_style_dataset(self):
         # [no auto-batching] single process loading
         dataset = CountingIterableDataset(20)
@@ -1751,6 +1794,7 @@ except RuntimeError as e:
             dataloader = self._get_data_loader(
                 dataset,
                 num_workers=num_workers,
+                batch_size=None,
                 worker_init_fn=set_faulthander_if_available,
                 prefetch_factor=prefetch_factor,
             )
@@ -1769,7 +1813,7 @@ except RuntimeError as e:
             for _ in range(3):
                 with self.assertWarnsRegex(
                     UserWarning,
-                    r"but [0-9]+ samples have been fetched\. For multiprocessing data-loading, this",
+                    r"more samples .* For multiprocessing data-loading, this",
                     msg="Should always warn after exceeding length",
                 ):
                     next(it)
