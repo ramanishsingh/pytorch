@@ -480,6 +480,25 @@ class TestAutograd(TestCase):
         with self.assertRaisesRegex(Exception, "Simulate error on backward pass"):
             t3.sum().backward()
 
+    def test_failed_backward_releases_queued_tasks(self):
+        sibling_grads = []
+
+        def run_backward():
+            x = torch.ones((), device="cpu", requires_grad=True)
+            saved = torch.ones((), device="cpu")
+            saved_ref = weakref.ref(saved)
+            sibling = x * saved
+            sibling.register_hook(sibling_grads.append)
+            # The newer node has priority over its sibling in the ready queue.
+            fail = TestAutograd.SimulateBackwardError.apply(x)
+            with self.assertRaisesRegex(Exception, "Simulate error on backward pass"):
+                (sibling + fail).backward()
+            return saved_ref
+
+        saved_ref = run_backward()
+        self.assertEqual(sibling_grads, [])
+        self.assertIsNone(saved_ref())
+
     def test_custom_function_non_tensor_inputs_outputs(self):
         class MyFunction(Function):
             @staticmethod

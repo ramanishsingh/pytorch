@@ -211,15 +211,9 @@ C10_DEFINE_TLS_static(std::shared_ptr<ReadyQueue>, tls_local_ready_queue);
 //     error otherwise.
 
 int NodeTask::getReentrantDepth() const {
-  std::shared_ptr<GraphTask> graph_task = base_.lock();
-  if (graph_task) {
-    return graph_task->reentrant_depth_;
-  } else {
-    // The graph task is no longer valid indicating an error. As a result, we
-    // try to move this to the front of the queue to ensure the autograd
-    // engine threads pick up this error soon.
-    return std::numeric_limits<int>::max();
-  }
+  // Prioritize expired tasks without owning (and potentially destroying) a
+  // GraphTask while the ready queue is locked.
+  return base_.expired() ? std::numeric_limits<int>::max() : reentrant_depth_;
 }
 
 CheckpointValidGuard::CheckpointValidGuard(
@@ -234,11 +228,13 @@ CheckpointValidGuard::~CheckpointValidGuard() {
 }
 
 auto ReadyQueue::push(NodeTask item, bool incrementOutstandingTasks) -> void {
+  // Release the GraphTask only after unlocking the queue.
+  std::shared_ptr<GraphTask> graph_task;
   {
     // Lock mutex for writing to heap_
     std::lock_guard<std::mutex> lock(mutex_);
     if (incrementOutstandingTasks) {
-      std::shared_ptr<GraphTask> graph_task = item.base_.lock();
+      graph_task = item.base_.lock();
       TORCH_INTERNAL_ASSERT(graph_task, "GraphTask is no longer valid!");
       ++graph_task->outstanding_tasks_;
     }
@@ -698,6 +694,13 @@ void Engine::reentrant_thread_init() {
         ready_queue_by_index(graph_task->cpu_ready_queue_, graph_task->owner_);
     total_depth = graph_task->reentrant_depth_;
     thread_main(graph_task);
+    if (graph_task->owner_ == CPU_DEVICE) {
+      // Drop the borrowed CPU queue before going idle. GraphTask destruction
+      // can reenter backward, which should no longer use the caller's queue.
+      worker_device = NO_DEVICE;
+      total_depth = 0;
+      local_ready_queue.reset();
+    }
   }
 }
 
@@ -1638,11 +1641,13 @@ c10::intrusive_ptr<at::ivalue::Future> Engine::execute_with_graph_task(
     lock.unlock();
     thread_main(graph_task);
     TORCH_INTERNAL_ASSERT(graph_task->future_result_->completed());
-    // reset the worker_device after the completion of the graph_task, this is
-    // so that the initial state of the engine remains the same across every
-    // backward() or grad() call, we don't need to reset local_ready_queue as we
-    // could possibly reuse it for new backward calls.
     worker_device = NO_DEVICE;
+    // A node failure can complete the future with work still queued. Drop
+    // only the caller's cached reference; in-flight GraphTasks keep the queue
+    // alive as needed. On success, reuse the queue for the next backward.
+    if (graph_task->has_error_.load()) {
+      local_ready_queue.reset();
+    }
   } else {
     // If worker_device is any devices (i.e. CPU, CUDA): this is a re-entrant
     //    backward call from that device.

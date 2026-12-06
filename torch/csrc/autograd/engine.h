@@ -70,7 +70,14 @@ struct NodeTask {
       : base_(std::move(base)),
         fn_(std::move(fn)),
         inputs_(std::move(inputs)),
-        isShutdownTask_(isShutdownTask) {}
+        isShutdownTask_(isShutdownTask) {
+    if (auto graph_task = base_.lock()) {
+      reentrant_depth_ = graph_task->reentrant_depth_;
+    }
+  }
+
+ private:
+  int reentrant_depth_ = 0;
 };
 
 // Guard that sets and restores checkpoint_valid
@@ -97,11 +104,13 @@ struct ReadyQueue {
         return false;
       } else if (!t2.fn_) {
         return true;
-      } else if (t1.getReentrantDepth() == t2.getReentrantDepth()) {
-        return t1.fn_->sequence_nr() < t2.fn_->sequence_nr();
-      } else {
-        return t1.getReentrantDepth() < t2.getReentrantDepth();
       }
+      const auto t1_depth = t1.getReentrantDepth();
+      const auto t2_depth = t2.getReentrantDepth();
+      if (t1_depth == t2_depth) {
+        return t1.fn_->sequence_nr() < t2.fn_->sequence_nr();
+      }
+      return t1_depth < t2_depth;
     }
   };
 
