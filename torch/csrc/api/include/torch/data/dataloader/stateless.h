@@ -53,6 +53,14 @@ class StatelessDataLoader : public DataLoaderBase<
     }
   }
 
+  /// Returns the sampler of this dataloader. Used mainly in distributed
+  /// training to set the epoch: `loader->sampler().set_epoch(epoch)`. This
+  /// sampler is a copy, so changing the one passed to the constructor has no
+  /// effect. A new epoch applies from the next call to `begin()`.
+  Sampler& sampler() {
+    return sampler_;
+  }
+
  private:
   /// Resets the internal state of the dataloader and the sampler.
   void reset() override {

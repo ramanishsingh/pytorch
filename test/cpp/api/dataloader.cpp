@@ -1436,6 +1436,32 @@ TEST(DataLoaderTest, Reset) {
   ASSERT_EQ(++iterator, end);
 }
 
+TEST(DataLoaderTest, CanSetEpochOfDistributedSampler) {
+  const size_t size = 100;
+  for (const size_t workers : {0, 2}) {
+    auto data_loader = torch::data::make_data_loader(
+        DummyDataset(size),
+        samplers::DistributedRandomSampler(size, /*num_replicas=*/2),
+        DataLoaderOptions().batch_size(10).workers(workers));
+
+    std::vector<int> previous;
+    for (const auto epoch : c10::irange(3)) {
+      data_loader->sampler().set_epoch(epoch);
+      std::vector<int> output;
+      for (const auto& batch : *data_loader) {
+        output.insert(output.end(), batch.begin(), batch.end());
+      }
+
+      samplers::DistributedRandomSampler sampler(size, /*num_replicas=*/2);
+      sampler.set_epoch(epoch);
+      sampler.reset();
+      ASSERT_EQ(output, DummyDataset(size).get_batch(*sampler.next(size)));
+      ASSERT_NE(output, previous);
+      previous = output;
+    }
+  }
+}
+
 TEST(DataLoaderTest, TestExceptionsArePropagatedFromWorkers) {
   struct D : datasets::Dataset<DummyDataset, int> {
     int get(size_t index) override {

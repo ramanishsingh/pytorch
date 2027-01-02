@@ -32,8 +32,9 @@ class DistributedSampler : public Sampler<BatchRequest> {
 
         allow_duplicates_(allow_duplicates) {}
 
-  /// Set the epoch for the current enumeration. This can be used to alter the
-  /// sample selection and shuffling behavior.
+  /// Set the epoch for the next `reset()`. This can be used to alter the sample
+  /// selection and shuffling behavior. For a sampler in a dataloader, use
+  /// `loader->sampler().set_epoch(epoch)`.
   void set_epoch(size_t epoch) {
     epoch_ = epoch;
   }
